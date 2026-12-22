@@ -1,0 +1,44 @@
+# OmniAI for Android
+
+OmniAI is a Vietnamese Android chat app foundation using Kotlin, Jetpack Compose, MVVM, and Room. It targets Android 8.0+ (`minSdk 26`) and packages only `arm64-v8a`.
+
+## Included in this source
+
+- Persistent conversations, message history, title search, and project folders.
+- OpenAI Chat Completions-compatible online requests with configurable HTTPS endpoint/model.
+- API key encryption using an AES/GCM key held in Android Keystore; the key is not embedded in source or build configuration.
+- Light/dark theme, voice input through Android speech recognition, and speech output through Android TextToSpeech.
+- Text/source-file import, PDF text extraction, and image OCR.
+- Fenced code blocks with basic token coloring, copy, and save actions.
+- Optional DuckDuckGo web search for a prompt, with up to five source citations in the answer; tap the globe icon or ask explicitly to search/find sources or request current/latest information.
+- Image Studio: import, undo/redo, preserve original, rotate/flip, brightness, contrast, saturation, text, selected-region removal, selfie subject segmentation, beach background replacement, restore-old-photo, PNG export.
+- Video Studio: text or image montage, 9:16/16:9/1:1, duration, subtitle, offline H.264 MP4 export, configurable HTTPS API, cost confirmation, progress/cancel, preview, save and share.
+- System instructions directing the online assistant to refuse malware, data theft, intrusion, and attack requests.
+
+## Build
+
+Install Android Studio with Android SDK Platform 35 and a JDK 17 toolchain. Open this directory in Android Studio and run the `assembleRelease` Gradle task. The release variant is configured to be signed with the local debug signing key so it can be installed for evaluation; replace that signing configuration with a private release keystore before distribution.
+
+## Current limitations
+
+- Local Android compilation could not complete in this workspace because Java 27 is incompatible with the configured Kotlin Gradle DSL and no Android SDK is installed. GitHub Actions provides JDK 17 and Android SDK 35 for reproducible builds.
+- Offline inference is not implemented: there is no llama.cpp JNI runtime and no GGUF model bundled. The app explicitly reports that offline mode is unavailable; the `gguf` packaging rule alone does not provide inference.
+- The APK size requirement (100 MB+) is not met. No model or unrelated padding data is included.
+- Device-level speech recognition depends on an installed Android speech service. Online requests require a user-provided key and a compatible API endpoint.
+- Web searches send the query to DuckDuckGo and require network access; search is user-controlled with the globe button.
+- Image subject/background operations use ML Kit on-device segmentation. Semantic removal such as "xóa người phía sau" still depends on the user selecting the region; the app does not claim automated person-identification removal.
+- Offline video export creates H.264 MP4 montages from images with subtitles. AI scene generation, narration, and third-party video APIs require an API endpoint/key and remain provider-dependent.
+- The APK signing setup is for local evaluation only, not a production release.
+
+## Project layout
+
+```text
+app/src/main/AndroidManifest.xml
+app/src/main/java/com/omniai/app/
+  ChatViewModel.kt
+  MainActivity.kt
+  data/OmniDatabase.kt
+  data/WebSearch.kt
+  security/KeyVault.kt
+  ui/OmniScreen.kt
+```
