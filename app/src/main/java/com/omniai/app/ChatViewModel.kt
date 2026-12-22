@@ -10,6 +10,7 @@ import com.omniai.app.data.Project
 import com.omniai.app.data.WebSearch
 import com.omniai.app.security.KeyVault
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -25,6 +26,7 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val dao = OmniDatabase.get(application).dao()
@@ -33,6 +35,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val searchQuery = MutableStateFlow("")
     private val _busy = MutableStateFlow(false)
     private val _error = MutableStateFlow<String?>(null)
+    private val pendingConversationSaves = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
 
     val conversations: StateFlow<List<Conversation>> = dao.observeConversations()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -70,7 +73,21 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun newConversation(projectId: String? = null) {
-        viewModelScope.launch(Dispatchers.IO) { createConversation(projectId) }
+        val conversation = newConversationRecord(projectId)
+        val saved = CompletableDeferred<Unit>()
+        pendingConversationSaves[conversation.id] = saved
+        selectedId.value = conversation.id
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                dao.saveConversation(conversation)
+                saved.complete(Unit)
+            } catch (e: Exception) {
+                saved.completeExceptionally(e)
+                _error.value = e.message ?: "Không thể tạo cuộc trò chuyện."
+            } finally {
+                pendingConversationSaves.remove(conversation.id)
+            }
+        }
     }
 
     fun addProject(name: String) {
@@ -134,6 +151,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             _busy.value = true
             _error.value = null
             try {
+                pendingConversationSaves[conversationId]?.await()
                 val oldMessages = withContext(Dispatchers.IO) { dao.getMessages(conversationId) }
                 val webResults = if (searchWeb || explicitlyRequestsWebSearch(content)) {
                     withContext(Dispatchers.IO) { WebSearch.search(content) }
@@ -188,15 +206,17 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun createConversation(projectId: String? = null) {
-        val conversation = Conversation(
-            id = UUID.randomUUID().toString(),
-            title = "Cuộc trò chuyện mới",
-            projectId = projectId,
-            updatedAt = System.currentTimeMillis()
-        )
-        dao.saveConversation(conversation)
+        val conversation = newConversationRecord(projectId)
         selectedId.value = conversation.id
+        dao.saveConversation(conversation)
     }
+
+    private fun newConversationRecord(projectId: String?): Conversation = Conversation(
+        id = UUID.randomUUID().toString(),
+        title = "Cuộc trò chuyện mới",
+        projectId = projectId,
+        updatedAt = System.currentTimeMillis()
+    )
 
     private fun explicitlyRequestsWebSearch(prompt: String): Boolean {
         val normalized = prompt.lowercase(java.util.Locale.ROOT)

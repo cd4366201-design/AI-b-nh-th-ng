@@ -8,7 +8,6 @@ import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.Rect
 import java.io.File
-import java.io.FileOutputStream
 import kotlin.math.max
 import kotlin.math.min
 
@@ -63,8 +62,14 @@ class ImageStudio {
     }
 
     fun flip(src: Bitmap, horizontal: Boolean): Bitmap {
-        val matrix = android.graphics.Matrix()
-        if (horizontal) matrix.preScale(-1f, 1f) else matrix.preScale(1f, -1f)
+        val matrix = android.graphics.Matrix().apply {
+            postScale(
+                if (horizontal) -1f else 1f,
+                if (horizontal) 1f else -1f,
+                src.width / 2f,
+                src.height / 2f
+            )
+        }
         return Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true)
     }
 
@@ -80,10 +85,9 @@ class ImageStudio {
         val safe = safeRect(src, region)
         val out = src.copy(src.config ?: Bitmap.Config.ARGB_8888, true)
         val canvas = Canvas(out)
-        val sample = src.getPixel(
-            min(src.width - 1, max(0, safe.left)),
-            min(src.height - 1, max(0, safe.bottom))
-        )
+        val sampleY = if (safe.bottom < src.height) safe.bottom else max(0, safe.top - 1)
+        val sampleX = if (safe.right < src.width) safe.right else max(0, safe.left - 1)
+        val sample = src.getPixel(sampleX, sampleY)
         canvas.drawRect(safe.left.toFloat(), safe.top.toFloat(), safe.right.toFloat(), safe.bottom.toFloat(), Paint().apply {
             color = sample
             style = Paint.Style.FILL

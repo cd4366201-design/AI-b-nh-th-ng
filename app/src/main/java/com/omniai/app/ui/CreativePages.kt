@@ -49,10 +49,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -70,31 +73,66 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import java.net.HttpURLConnection
 
 @Composable
 fun ImageStudioPage(modifier: Modifier) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val studio = remember { ImageStudio() }
-    var original by remember { mutableStateOf<Bitmap?>(null) }
-    var current by remember { mutableStateOf<Bitmap?>(null) }
-    var undoStack by remember { mutableStateOf(listOf<Bitmap>()) }
-    var redoStack by remember { mutableStateOf(listOf<Bitmap>()) }
+    val bitmapSaver = remember(context) {
+        Saver<Bitmap?, String?>(
+            save = { bitmap ->
+                bitmap?.let {
+                    File(context.cacheDir, "omniai-editor-${System.nanoTime()}.png").also { file ->
+                        file.outputStream().use { output ->
+                            check(it.compress(Bitmap.CompressFormat.PNG, 100, output)) { "Không thể lưu trạng thái ảnh." }
+                        }
+                    }.absolutePath
+                }
+            },
+            restore = { path -> path?.let { BitmapFactory.decodeFile(it) } }
+        )
+    }
+    val bitmapListSaver = remember(context) {
+        Saver<List<Bitmap>, ArrayList<String>>(
+            save = { bitmaps ->
+                ArrayList(bitmaps.map { bitmap ->
+                    File(context.cacheDir, "omniai-editor-${System.nanoTime()}.png").also { file ->
+                        file.outputStream().use { output ->
+                            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) { "Không thể lưu trạng thái hoàn tác." }
+                        }
+                    }.absolutePath
+                })
+            },
+            restore = { paths -> paths.mapNotNull { BitmapFactory.decodeFile(it) } }
+        )
+    }
+    var original by rememberSaveable(stateSaver = bitmapSaver) { mutableStateOf<Bitmap?>(null) }
+    var current by rememberSaveable(stateSaver = bitmapSaver) { mutableStateOf<Bitmap?>(null) }
+    var undoStack by rememberSaveable(stateSaver = bitmapListSaver) {
+        mutableStateOf<List<Bitmap>>(emptyList())
+    }
+    var redoStack by rememberSaveable(stateSaver = bitmapListSaver) {
+        mutableStateOf<List<Bitmap>>(emptyList())
+    }
     var dragStart by remember { mutableStateOf<Offset?>(null) }
     var dragEnd by remember { mutableStateOf<Offset?>(null) }
-    var prompt by remember { mutableStateOf("") }
-    var textOverlay by remember { mutableStateOf("") }
-    var brightness by remember { mutableFloatStateOf(0f) }
-    var contrast by remember { mutableFloatStateOf(1f) }
-    var saturation by remember { mutableFloatStateOf(1f) }
-    var progress by remember { mutableStateOf("") }
-    var showConfirm by remember { mutableStateOf(false) }
+    var selectedRegion by rememberSaveable { mutableStateOf<Rect?>(null) }
+    var editError by rememberSaveable { mutableStateOf<String?>(null) }
+    var prompt by rememberSaveable { mutableStateOf("") }
+    var textOverlay by rememberSaveable { mutableStateOf("") }
+    var brightness by rememberSaveable { mutableFloatStateOf(0f) }
+    var contrast by rememberSaveable { mutableFloatStateOf(1f) }
+    var saturation by rememberSaveable { mutableFloatStateOf(1f) }
 
     fun commit(next: Bitmap?) {
         if (next != null) {
-            current?.let { undoStack = undoStack + it }
+            current?.let { undoStack = (undoStack + it).takeLast(20) }
             redoStack = emptyList()
             current = next
+            selectedRegion = null
         }
     }
 
@@ -113,6 +151,8 @@ fun ImageStudioPage(modifier: Modifier) {
                     current = display.copy(display.config ?: Bitmap.Config.ARGB_8888, true)
                     undoStack = emptyList()
                     redoStack = emptyList()
+                    selectedRegion = null
+                    editError = null
                 }
             }
         }
@@ -142,14 +182,14 @@ fun ImageStudioPage(modifier: Modifier) {
             IconButton(enabled = redoStack.isNotEmpty(), onClick = {
                 val next = redoStack.lastOrNull()
                 if (next != null) {
-                    current?.let { undoStack = undoStack + it }
+                    current?.let { undoStack = (undoStack + it).takeLast(20) }
                     redoStack = redoStack.dropLast(1)
                     current = next.copy(next.config ?: Bitmap.Config.ARGB_8888, true)
                 }
             }) { Icon(Icons.Default.Redo, contentDescription = "Làm lại") }
             IconButton(enabled = original != null, onClick = {
                 original?.let {
-                    undoStack = undoStack + (current ?: it)
+                    undoStack = (undoStack + (current ?: it)).takeLast(20)
                     current = it.copy(it.config ?: Bitmap.Config.ARGB_8888, true)
                 }
             }) { Text("Gốc") }
@@ -160,7 +200,7 @@ fun ImageStudioPage(modifier: Modifier) {
         }
 
         if (current == null) {
-            Text("Chọn ảnh để xóa vật thể, tách nền, chỉnh sáng/màu hoặc viết lệnh sửa.")
+            Text("Chọn ảnh để tách nền, tô vùng cần xóa hoặc chỉnh sáng/màu.")
         } else {
             val bitmap = current!!
             Image(
@@ -169,6 +209,21 @@ fun ImageStudioPage(modifier: Modifier) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(280.dp)
+                    .drawWithContent {
+                        drawContent()
+                        selectedRegion?.let { region ->
+                            val scale = minOf(size.width / bitmap.width, size.height / bitmap.height)
+                            val shownWidth = bitmap.width * scale
+                            val shownHeight = bitmap.height * scale
+                            val imageLeft = (size.width - shownWidth) / 2f
+                            val imageTop = (size.height - shownHeight) / 2f
+                            drawRect(
+                                color = androidx.compose.ui.graphics.Color.Yellow.copy(alpha = 0.35f),
+                                topLeft = Offset(imageLeft + region.left * scale, imageTop + region.top * scale),
+                                size = androidx.compose.ui.geometry.Size(region.width() * scale, region.height() * scale)
+                            )
+                        }
+                    }
                     .pointerInput(bitmap) {
                         detectDragGestures(
                             onDragStart = { dragStart = it },
@@ -177,15 +232,18 @@ fun ImageStudioPage(modifier: Modifier) {
                                 val start = dragStart
                                 val end = dragEnd
                                 if (start != null && end != null) {
-                                    val xScale = bitmap.width / size.width.toFloat()
-                                    val yScale = bitmap.height / size.height.toFloat()
-                                    val rect = Rect(
-                                        ((minOf(start.x, end.x)) * xScale).toInt(),
-                                        ((minOf(start.y, end.y)) * yScale).toInt(),
-                                        ((maxOf(start.x, end.x)) * xScale).toInt(),
-                                        ((maxOf(start.y, end.y)) * yScale).toInt()
-                                    )
-                                    commit(studio.removeRegion(bitmap, rect))
+                                    val scale = minOf(size.width / bitmap.width.toFloat(), size.height / bitmap.height.toFloat())
+                                    val imageLeft = (size.width - bitmap.width * scale) / 2f
+                                    val imageTop = (size.height - bitmap.height * scale) / 2f
+                                    fun imageX(x: Float) = ((x - imageLeft) / scale).toInt().coerceIn(0, bitmap.width)
+                                    fun imageY(y: Float) = ((y - imageTop) / scale).toInt().coerceIn(0, bitmap.height)
+                                    val left = minOf(imageX(start.x), imageX(end.x))
+                                    val top = minOf(imageY(start.y), imageY(end.y))
+                                    val right = maxOf(imageX(start.x), imageX(end.x))
+                                    val bottom = maxOf(imageY(start.y), imageY(end.y))
+                                    if (right > left && bottom > top) {
+                                        selectedRegion = Rect(left, top, right, bottom)
+                                    }
                                 }
                                 dragStart = null
                                 dragEnd = null
@@ -200,7 +258,7 @@ fun ImageStudioPage(modifier: Modifier) {
             value = prompt,
             onValueChange = { prompt = it },
             label = { Text("Lệnh sửa ảnh") },
-            placeholder = { Text("Ví dụ: xóa vật thể trong vùng tô, đổi nền thành biển") },
+            placeholder = { Text("Tô vùng rồi nhập “xóa vùng”; hoặc thử “tách nền”, “đổi nền thành biển”, “làm nét”, “phục hồi ảnh cũ”") },
             modifier = Modifier.fillMaxWidth()
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -209,21 +267,38 @@ fun ImageStudioPage(modifier: Modifier) {
                 onClick = {
                     val source = current!!
                     val normalized = prompt.lowercase()
+                    val region = selectedRegion
                     scope.launch(Dispatchers.IO) {
-                        val next = when {
-                            normalized.contains("tách nền") -> segmentSubject(source)
-                            normalized.contains("biển") || normalized.contains("bãi biển") -> changeSeaBackground(source)
-                            normalized.contains("phục hồi") || normalized.contains("ảnh cũ") -> studio.restoreOldPhoto(source)
-                            normalized.contains("làm nét") -> studio.contrast(source, 1.18f)
-                            normalized.contains("xóa") && dragStart == null && dragEnd == null ->
-                                studio.restoreOldPhoto(source)
-                            else -> studio.restoreOldPhoto(source)
+                        val next = runCatching {
+                            when {
+                                normalized.contains("tách nền") -> segmentSubject(source)
+                                normalized.contains("biển") || normalized.contains("bãi biển") -> changeSeaBackground(source)
+                                normalized.contains("phục hồi") || normalized.contains("ảnh cũ") -> studio.restoreOldPhoto(source)
+                                normalized.contains("làm nét") -> studio.contrast(source, 1.18f)
+                                normalized.contains("xóa") && region != null ->
+                                    studio.removeRegion(source, region)
+                                else -> throw IllegalArgumentException(
+                                    "Lệnh chưa được hỗ trợ. Hãy thử: tách nền, đổi nền thành biển, làm nét, phục hồi ảnh cũ hoặc tô vùng rồi nhập “xóa vùng”."
+                                )
+                            }
                         }
-                        withContext(Dispatchers.Main) { commit(next) }
+                        withContext(Dispatchers.Main) {
+                            next.onSuccess {
+                                commit(it)
+                                selectedRegion = null
+                                editError = null
+                            }.onFailure {
+                                editError = it.message ?: "Không thể sửa ảnh."
+                            }
+                        }
                     }
                 }
             ) { Text("Áp dụng") }
+            if (selectedRegion != null) {
+                OutlinedButton(onClick = { selectedRegion = null }) { Text("Bỏ vùng chọn") }
+            }
         }
+        editError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 
         Text("Độ sáng")
         Slider(
@@ -263,17 +338,6 @@ fun ImageStudioPage(modifier: Modifier) {
             commit(studio.addText(current!!, textOverlay))
         }) { Text("Chèn chữ") }
 
-        if (progress.isNotBlank()) Text(progress)
-    }
-
-    if (showConfirm) {
-        AlertDialog(
-            onDismissRequest = { showConfirm = false },
-            title = { Text("Xác nhận") },
-            text = { Text("Thay đổi sẽ áp dụng lên ảnh đang mở.") },
-            confirmButton = { TextButton(onClick = { showConfirm = false }) { Text("Đồng ý") } },
-            dismissButton = { TextButton(onClick = { showConfirm = false }) { Text("Hủy") } }
-        )
     }
 }
 
@@ -282,25 +346,27 @@ private fun segmentSubject(source: Bitmap): Bitmap {
         .setDetectorMode(SelfieSegmenterOptions.SINGLE_IMAGE_MODE)
         .build()
     val segmenter = Segmentation.getClient(options)
-    val mask = Tasks.await(segmenter.process(InputImage.fromBitmap(source, 0)))
-    val buffer = mask.buffer
-    val floatBuffer = buffer.asFloatBuffer()
-    val width = mask.width
-    val height = mask.height
-    val outPixels = IntArray(source.width * source.height)
-    source.getPixels(outPixels, 0, source.width, 0, 0, source.width, source.height)
-    for (y in 0 until source.height) {
-        for (x in 0 until source.width) {
-            val mx = x * width / source.width
-            val my = y * height / source.height
-            val confidence = floatBuffer.get(my * width + mx)
-            if (confidence < 0.5f) outPixels[y * source.width + x] = Color.TRANSPARENT
+    try {
+        val mask = Tasks.await(segmenter.process(InputImage.fromBitmap(source, 0)))
+        val floatBuffer = mask.buffer.asFloatBuffer()
+        val width = mask.width
+        val height = mask.height
+        val outPixels = IntArray(source.width * source.height)
+        source.getPixels(outPixels, 0, source.width, 0, 0, source.width, source.height)
+        for (y in 0 until source.height) {
+            for (x in 0 until source.width) {
+                val mx = x * width / source.width
+                val my = y * height / source.height
+                val confidence = floatBuffer.get(my * width + mx)
+                if (confidence < 0.5f) outPixels[y * source.width + x] = Color.TRANSPARENT
+            }
         }
+        return Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888).also {
+            it.setPixels(outPixels, 0, source.width, 0, 0, source.width, source.height)
+        }
+    } finally {
+        segmenter.close()
     }
-    val out = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
-    out.setPixels(outPixels, 0, source.width, 0, 0, source.width, source.height)
-    segmenter.close()
-    return out
 }
 
 private fun changeSeaBackground(source: Bitmap): Bitmap {
@@ -308,62 +374,79 @@ private fun changeSeaBackground(source: Bitmap): Bitmap {
         .setDetectorMode(SelfieSegmenterOptions.SINGLE_IMAGE_MODE)
         .build()
     val segmenter = Segmentation.getClient(subjectOptions)
-    val mask = Tasks.await(segmenter.process(InputImage.fromBitmap(source, 0)))
-    val buffer = mask.buffer
-    val floatBuffer = buffer.asFloatBuffer()
-    val out = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(out)
-    canvas.drawColor(Color.rgb(120, 190, 230))
-    val sky = Paint()
-    sky.color = Color.rgb(225, 245, 255)
-    canvas.drawRect(0f, 0f, source.width.toFloat(), source.height * 0.45f, sky)
-    val water = Paint()
-    water.color = Color.rgb(35, 150, 210)
-    canvas.drawRect(0f, source.height * 0.45f, source.width.toFloat(), source.height.toFloat(), water)
-    val subject = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
-    val pixels = IntArray(source.width * source.height)
-    source.getPixels(pixels, 0, source.width, 0, 0, source.width, source.height)
-    subject.setPixels(pixels, 0, source.width, 0, 0, source.width, source.height)
-    val subjectPixels = IntArray(source.width * source.height)
-    for (y in 0 until source.height) {
-        for (x in 0 until source.width) {
-            val mx = x * mask.width / source.width
-            val my = y * mask.height / source.height
-            val confidence = floatBuffer.get(my * mask.width + mx)
-            subjectPixels[y * source.width + x] =
-                if (confidence >= 0.5f) pixels[y * source.width + x] else Color.TRANSPARENT
+    try {
+        val mask = Tasks.await(segmenter.process(InputImage.fromBitmap(source, 0)))
+        val floatBuffer = mask.buffer.asFloatBuffer()
+        val out = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        canvas.drawColor(Color.rgb(120, 190, 230))
+        val sky = Paint().apply { color = Color.rgb(225, 245, 255) }
+        canvas.drawRect(0f, 0f, source.width.toFloat(), source.height * 0.45f, sky)
+        val water = Paint().apply { color = Color.rgb(35, 150, 210) }
+        canvas.drawRect(0f, source.height * 0.45f, source.width.toFloat(), source.height.toFloat(), water)
+        val pixels = IntArray(source.width * source.height)
+        source.getPixels(pixels, 0, source.width, 0, 0, source.width, source.height)
+        val subjectPixels = IntArray(source.width * source.height)
+        for (y in 0 until source.height) {
+            for (x in 0 until source.width) {
+                val mx = x * mask.width / source.width
+                val my = y * mask.height / source.height
+                val confidence = floatBuffer.get(my * mask.width + mx)
+                subjectPixels[y * source.width + x] =
+                    if (confidence >= 0.5f) pixels[y * source.width + x] else Color.TRANSPARENT
+            }
         }
+        val subject = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
+        subject.setPixels(subjectPixels, 0, source.width, 0, 0, source.width, source.height)
+        canvas.drawBitmap(subject, 0f, 0f, null)
+        subject.recycle()
+        return out
+    } finally {
+        segmenter.close()
     }
-    subject.setPixels(subjectPixels, 0, source.width, 0, 0, source.width, source.height)
-    canvas.drawBitmap(subject, 0f, 0f, null)
-    segmenter.close()
-    return out
 }
 
 @Composable
 fun VideoStudioPage(modifier: Modifier) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var images by remember { mutableStateOf(listOf<Uri>()) }
-    var description by remember { mutableStateOf("") }
-    var duration by remember { mutableFloatStateOf(5f) }
-    var ratio by remember { mutableStateOf("9:16") }
-    var style by remember { mutableStateOf("Điện ảnh") }
-    var subtitle by remember { mutableStateOf("") }
-    var progress by remember { mutableFloatStateOf(0f) }
+    var imageUriValues by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    val images = remember(imageUriValues) { imageUriValues.map(Uri::parse) }
+    var description by rememberSaveable { mutableStateOf("") }
+    var duration by rememberSaveable { mutableFloatStateOf(5f) }
+    var ratio by rememberSaveable { mutableStateOf("9:16") }
+    var style by rememberSaveable { mutableStateOf("Điện ảnh") }
+    var subtitle by rememberSaveable { mutableStateOf("") }
+    var progress by rememberSaveable { mutableFloatStateOf(0f) }
     var busy by remember { mutableStateOf(false) }
-    var outputFile by remember { mutableStateOf<File?>(null) }
-    var status by remember { mutableStateOf("") }
-    var modeOnline by remember { mutableStateOf(false) }
-    var showCostConfirm by remember { mutableStateOf(false) }
-    var videoKey by remember { mutableStateOf("") }
-    var videoEndpoint by remember { mutableStateOf("") }
-    var videoModel by remember { mutableStateOf("") }
+    var outputPath by rememberSaveable { mutableStateOf<String?>(null) }
+    val outputFile = remember(outputPath) { outputPath?.let(::File) }
+    var status by rememberSaveable { mutableStateOf("") }
+    var modeOnline by rememberSaveable { mutableStateOf(false) }
+    var showCostConfirm by rememberSaveable { mutableStateOf(false) }
+    var videoKey by rememberSaveable { mutableStateOf("") }
+    var videoEndpoint by rememberSaveable { mutableStateOf("") }
+    var videoModel by rememberSaveable { mutableStateOf("") }
     val cancelled = remember { AtomicBoolean(false) }
-    val estimate = if (modeOnline) "${(duration.toInt() * 0.05).format(2)} USD (ước tính)" else "Miễn phí, xử lý trên thiết bị"
+    val activeConnection = remember { AtomicReference<HttpURLConnection?>(null) }
+    val estimate = if (modeOnline) "Theo biểu phí của nhà cung cấp; không thể ước tính tại đây" else "Miễn phí, xử lý trên thiết bị"
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose {
+            cancelled.set(true)
+            activeConnection.getAndSet(null)?.disconnect()
+        }
+    }
 
     val pickImages = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        images = uris
+        imageUriValues = uris.map(Uri::toString)
+        uris.forEach { uri ->
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+        }
     }
     val saveVideo = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")) { uri ->
         val source = outputFile
@@ -425,12 +508,14 @@ fun VideoStudioPage(modifier: Modifier) {
                 Spacer(Modifier.weight(1f))
                 OutlinedButton(onClick = {
                     cancelled.set(true)
+                    activeConnection.getAndSet(null)?.disconnect()
                     status = "Đã yêu cầu hủy."
                 }) { Text("Hủy") }
             }
         } else {
             Button(
-                enabled = description.isNotBlank() && (!modeOnline || (videoKey.isNotBlank() && videoEndpoint.isNotBlank())),
+                enabled = description.isNotBlank() &&
+                    (if (modeOnline) videoKey.isNotBlank() && videoEndpoint.isNotBlank() else images.isNotEmpty()),
                 onClick = { showCostConfirm = true }
             ) { Text(if (modeOnline) "Tạo bằng API" else "Tạo video offline") }
         }
@@ -473,7 +558,12 @@ fun VideoStudioPage(modifier: Modifier) {
         AlertDialog(
             onDismissRequest = { showCostConfirm = false },
             title = { Text("Xác nhận tạo video") },
-            text = { Text("Chi phí ước tính: $estimate\nThời lượng: ${duration.toInt()} giây, tỉ lệ $ratio.") },
+            text = {
+                Text(
+                    "Chi phí: $estimate\nThời lượng: ${duration.toInt()} giây, tỉ lệ $ratio. " +
+                        "Hãy kiểm tra biểu phí của API trước khi xác nhận."
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
                     showCostConfirm = false
@@ -484,18 +574,30 @@ fun VideoStudioPage(modifier: Modifier) {
                     scope.launch {
                         try {
                             if (modeOnline) {
-                                val url = withContext(Dispatchers.IO) {
-                                    VideoApiClient().create(
+                                val client = VideoApiClient()
+                                val file = File(context.cacheDir, "omniai-${System.currentTimeMillis()}.mp4")
+                                withContext(Dispatchers.IO) {
+                                    val url = client.create(
                                         videoEndpoint,
                                         videoKey,
                                         videoModel.ifBlank { "video-model" },
                                         description,
                                         duration.toInt(),
                                         ratio,
-                                        style
+                                        style,
+                                        images.firstOrNull()?.let { imageDataUri(context, it) },
+                                        cancelled,
+                                        activeConnection
+                                    )
+                                    client.download(
+                                        url,
+                                        file,
+                                        cancelled = cancelled,
+                                        activeConnection = activeConnection
                                     )
                                 }
-                                status = "API đã trả về video: $url"
+                                outputPath = file.absolutePath
+                                status = "Đã tải video từ API."
                             } else {
                                 val (width, height) = when (ratio) {
                                     "16:9" -> 1280 to 720
@@ -516,7 +618,7 @@ fun VideoStudioPage(modifier: Modifier) {
                                         cancelled
                                     )
                                 }
-                                outputFile = file
+                                outputPath = file.absolutePath
                                 status = "Đã tạo MP4 offline."
                             }
                         } catch (e: Exception) {
@@ -533,4 +635,22 @@ fun VideoStudioPage(modifier: Modifier) {
     }
 }
 
-private fun Double.format(digits: Int): String = "%.${digits}f".format(java.util.Locale.US, this)
+private fun imageDataUri(context: android.content.Context, uri: Uri): String {
+    val mimeType = context.contentResolver.getType(uri)
+        ?.takeIf { it.startsWith("image/") }
+        ?: throw IllegalArgumentException("Không xác định được định dạng ảnh đầu vào.")
+    val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
+        val output = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(8 * 1024)
+        var total = 0
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            total += read
+            require(total <= 10 * 1024 * 1024) { "Ảnh gửi API không được lớn hơn 10 MB." }
+            output.write(buffer, 0, read)
+        }
+        output.toByteArray()
+    } ?: throw IllegalArgumentException("Không mở được ảnh để gửi API.")
+    return "data:$mimeType;base64," + android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+}
