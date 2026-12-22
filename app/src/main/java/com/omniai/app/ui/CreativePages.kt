@@ -82,7 +82,7 @@ fun ImageStudioPage(modifier: Modifier) {
     val scope = rememberCoroutineScope()
     val studio = remember { ImageStudio() }
     val bitmapSaver = remember(context) {
-        Saver<Bitmap?, String?>(
+        Saver<Bitmap?, String>(
             save = { bitmap ->
                 bitmap?.let {
                     File(context.cacheDir, "omniai-editor-${System.nanoTime()}.png").also { file ->
@@ -90,9 +90,9 @@ fun ImageStudioPage(modifier: Modifier) {
                             check(it.compress(Bitmap.CompressFormat.PNG, 100, output)) { "Không thể lưu trạng thái ảnh." }
                         }
                     }.absolutePath
-                }
+                } ?: ""
             },
-            restore = { path -> path?.let { BitmapFactory.decodeFile(it) } }
+            restore = { path -> path.takeIf { it.isNotEmpty() }?.let { BitmapFactory.decodeFile(it) } }
         )
     }
     val bitmapListSaver = remember(context) {
