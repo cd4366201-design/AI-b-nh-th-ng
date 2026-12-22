@@ -6,11 +6,13 @@ import androidx.room.Database
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.Insert
+import androidx.room.Migration
 import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "conversations")
@@ -38,6 +40,14 @@ data class Project(
     @PrimaryKey val id: String,
     val name: String,
     val createdAt: Long
+)
+
+@Entity(tableName = "generation_jobs")
+data class GenerationJob(
+    @PrimaryKey val conversationId: String,
+    val status: String,
+    val error: String?,
+    val updatedAt: Long
 )
 
 @Dao
@@ -68,11 +78,20 @@ interface OmniDao {
 
     @Query("SELECT * FROM conversations WHERE title LIKE '%' || :query || '%' ORDER BY updatedAt DESC")
     fun searchConversations(query: String): Flow<List<Conversation>>
+
+    @Query("SELECT * FROM generation_jobs WHERE conversationId = :conversationId LIMIT 1")
+    fun observeGenerationJob(conversationId: String): Flow<GenerationJob?>
+
+    @Query("SELECT * FROM generation_jobs WHERE conversationId = :conversationId LIMIT 1")
+    suspend fun getGenerationJob(conversationId: String): GenerationJob?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun saveGenerationJob(job: GenerationJob)
 }
 
 @Database(
-    entities = [Conversation::class, ChatMessage::class, Project::class],
-    version = 1,
+    entities = [Conversation::class, ChatMessage::class, Project::class, GenerationJob::class],
+    version = 2,
     exportSchema = true
 )
 abstract class OmniDatabase : RoomDatabase() {
@@ -87,7 +106,25 @@ abstract class OmniDatabase : RoomDatabase() {
                 context.applicationContext,
                 OmniDatabase::class.java,
                 "omniai.db"
-            ).build().also { instance = it }
+            )
+                .addMigrations(MIGRATION_1_2)
+                .build().also { instance = it }
+        }
+
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `generation_jobs` (
+                        `conversationId` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `error` TEXT,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`conversationId`)
+                    )
+                    """.trimIndent()
+                )
+            }
         }
     }
 }

@@ -3,7 +3,9 @@ package com.omniai.app.ui
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.ClickableText
 import androidx.compose.foundation.text.KeyboardActions
@@ -50,12 +53,16 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -66,6 +73,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
@@ -75,13 +85,58 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
+import kotlin.math.cos
+import kotlin.math.sin
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.omniai.app.ChatViewModel
 import com.omniai.app.data.ChatMessage
 import com.omniai.app.data.Conversation
 import com.omniai.app.data.Project
 
-private enum class Page { CHAT, HISTORY, PROJECTS, IMAGE, VIDEO }
+private enum class Page { CHAT, HISTORY }
+
+@Composable
+private fun AuraParticles(modifier: Modifier = Modifier) {
+    val transition = rememberInfiniteTransition(label = "aura")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2 * Math.PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 18_000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "particle-drift"
+    )
+    Canvas(modifier) {
+        drawRect(
+            brush = Brush.radialGradient(
+                colors = listOf(Color(0x443D2D75), Color(0x22202D68), Color.Transparent),
+                center = Offset(size.width * 0.18f, size.height * 0.14f),
+                radius = size.minDimension * 0.72f
+            ),
+            size = size
+        )
+        drawRect(
+            brush = Brush.radialGradient(
+                colors = listOf(Color(0x22345A88), Color.Transparent),
+                center = Offset(size.width * 0.9f, size.height * 0.58f),
+                radius = size.minDimension * 0.58f
+            ),
+            size = size
+        )
+        repeat(30) { index ->
+            val seed = index * 2.3999632f
+            val x = ((0.5f + 0.46f * cos(seed + phase * 0.15f)) * size.width)
+            val y = ((0.5f + 0.47f * sin(seed * 1.7f + phase * (0.25f + index % 4 * 0.04f))) * size.height)
+            val pulse = 0.5f + 0.5f * sin(phase * 1.8f + index)
+            drawCircle(
+                color = if (index % 3 == 0) Color(0x99B7A2FF) else Color(0x7767E8F9),
+                radius = 1.2f + pulse * 1.5f,
+                center = Offset(x, y)
+            )
+        }
+    }
+}
 
 @Composable
 fun OmniScreen(
@@ -97,101 +152,73 @@ fun OmniScreen(
         factory = androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory
             .getInstance(LocalContext.current.applicationContext as android.app.Application)
     )
-    var darkTheme by rememberSaveable { mutableStateOf(vm.useDarkTheme()) }
     var page by rememberSaveable { mutableStateOf(Page.CHAT) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
-    var showProjectDialog by rememberSaveable { mutableStateOf(false) }
+    Surface(modifier = Modifier.fillMaxSize(), color = Color(0xFF080B18)) {
+        Box(Modifier.fillMaxSize()) {
+            AuraParticles(Modifier.fillMaxSize())
+            MaterialTheme(colorScheme = darkColorScheme(
+                primary = Color(0xFFB7A2FF),
+                secondary = Color(0xFF67E8F9),
+                background = Color.Transparent,
+                surface = Color(0xE6101528),
+                surfaceVariant = Color(0xFF171D34),
+                onSurface = Color(0xFFF0F1FF),
+                onSurfaceVariant = Color(0xFFB5BAD0)
+            )) {
+                Scaffold(
+                    containerColor = Color.Transparent,
+                    contentWindowInsets = WindowInsets(0),
+                    topBar = {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text("LuaForge AI", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                                Text("Lua & Roblox Luau • viết, sửa, giải thích", style = MaterialTheme.typography.labelSmall, color = Color(0xFFB5BAD0))
+                            }
+                            Spacer(Modifier.weight(1f))
+                            IconButton(onClick = { page = Page.HISTORY }) {
+                                Icon(Icons.Default.History, contentDescription = "Lịch sử")
+                            }
+                            IconButton(onClick = { vm.newConversation(); page = Page.CHAT }) {
+                                Icon(Icons.Default.Add, contentDescription = "Chat mới")
+                            }
+                            IconButton(onClick = { showSettings = true }) {
+                                Icon(Icons.Default.Settings, contentDescription = "Cài đặt API")
+                            }
+                        }
+                    }
+                ) { padding ->
+                    when (page) {
+                        Page.CHAT -> ChatPage(
+                            vm = vm,
+                            modifier = Modifier.fillMaxSize().padding(padding),
+                            onImport = onImport,
+                            onVoiceInput = onVoiceInput,
+                            onSpeak = onSpeak,
+                            importedContent = importedContent,
+                            onImportedContentConsumed = onImportedContentConsumed,
+                            speechText = speechText,
+                            onSpeechConsumed = onSpeechConsumed
+                        )
+                        Page.HISTORY -> HistoryPage(
+                            vm = vm,
+                            modifier = Modifier.fillMaxSize().padding(padding),
+                            onSelect = { vm.selectConversation(it.id); page = Page.CHAT }
+                        )
+                    }
+                }
 
-    MaterialTheme(colorScheme = if (darkTheme) darkColorScheme() else lightColorScheme()) {
-        Scaffold(
-            contentWindowInsets = WindowInsets(0),
-            topBar = {
-                Column {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("OmniAI", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.weight(1f))
-                        IconButton(onClick = { page = Page.HISTORY }) {
-                            Icon(Icons.Default.History, contentDescription = "Lịch sử")
-                        }
-                        IconButton(onClick = { vm.newConversation(); page = Page.CHAT }) {
-                            Icon(Icons.Default.Add, contentDescription = "Cuộc trò chuyện mới")
-                        }
-                        IconButton(onClick = { showSettings = true }) {
-                            Icon(Icons.Default.Settings, contentDescription = "Cài đặt")
-                        }
-                    }
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        PageButton("Trò chuyện", page == Page.CHAT) { page = Page.CHAT }
-                        PageButton("Lịch sử", page == Page.HISTORY) { page = Page.HISTORY }
-                        PageButton("Dự án", page == Page.PROJECTS) { page = Page.PROJECTS }
-                        PageButton("Ảnh", page == Page.IMAGE) { page = Page.IMAGE }
-                        PageButton("Video", page == Page.VIDEO) { page = Page.VIDEO }
-                    }
-                    Divider()
+                if (showSettings) {
+                    ConnectionDialog(
+                        vm = vm,
+                        onDismiss = { showSettings = false }
+                    )
                 }
             }
-        ) { padding ->
-            when (page) {
-                Page.CHAT -> ChatPage(
-                    vm = vm,
-                    modifier = Modifier.fillMaxSize().padding(padding),
-                    onImport = onImport,
-                    onVoiceInput = onVoiceInput,
-                    onSpeak = onSpeak,
-                    importedContent = importedContent,
-                    onImportedContentConsumed = onImportedContentConsumed,
-                    speechText = speechText,
-                    onSpeechConsumed = onSpeechConsumed
-                )
-                Page.HISTORY -> HistoryPage(
-                    vm = vm,
-                    modifier = Modifier.fillMaxSize().padding(padding),
-                    onSelect = { vm.selectConversation(it.id); page = Page.CHAT }
-                )
-                Page.PROJECTS -> ProjectsPage(
-                    vm = vm,
-                    modifier = Modifier.fillMaxSize().padding(padding),
-                    onCreate = { showProjectDialog = true },
-                    onSelect = { project ->
-                        vm.newConversation(project.id)
-                        page = Page.CHAT
-                    }
-                )
-                Page.IMAGE -> ImageStudioPage(modifier = Modifier.fillMaxSize().padding(padding))
-                Page.VIDEO -> VideoStudioPage(modifier = Modifier.fillMaxSize().padding(padding))
-            }
         }
-
-        if (showSettings) {
-            ConnectionDialog(
-                vm = vm,
-                darkTheme = darkTheme,
-                onDarkThemeChange = {
-                    darkTheme = it
-                    vm.setDarkTheme(it)
-                },
-                onDismiss = { showSettings = false }
-            )
-        }
-        if (showProjectDialog) {
-            ProjectDialog(
-                onDismiss = { showProjectDialog = false },
-                onCreate = { vm.addProject(it); showProjectDialog = false }
-            )
-        }
-    }
-}
-
-@Composable
-private fun PageButton(label: String, selected: Boolean, onClick: () -> Unit) {
-    TextButton(onClick = onClick) {
-        Text(label, color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -210,9 +237,9 @@ private fun ChatPage(
     val messages by vm.messages.collectAsState()
     val busy by vm.busy.collectAsState()
     val error by vm.error.collectAsState()
+    val generationJob by vm.generationJob.collectAsState()
     var draft by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
-    var webSearchEnabled by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(importedContent) {
         if (importedContent != null) {
@@ -231,20 +258,37 @@ private fun ChatPage(
         if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
     }
     Column(modifier.imePadding()) {
-        if (error != null) {
+        if (error != null || generationJob?.status == "failed") {
             Text(
-                error.orEmpty(),
-                modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.errorContainer).padding(10.dp),
-                color = MaterialTheme.colorScheme.onErrorContainer
+                error ?: generationJob?.error.orEmpty(),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+                    .background(Color(0xFF3A1D36), RoundedCornerShape(12.dp)).padding(12.dp),
+                color = Color(0xFFFFB8C6)
             )
         }
         if (messages.isEmpty()) {
-            Text(
-                "Xin chào! Hỏi OmniAI về lập trình, học tập, sáng tạo hoặc công việc.\n\n" +
-                    "Chế độ online cần API key. Mô hình GGUF offline chưa được đóng gói trong bản mã nguồn này.",
-                modifier = Modifier.padding(20.dp),
-                style = MaterialTheme.typography.bodyLarge
-            )
+            Column(
+                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp),
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text("✦", style = MaterialTheme.typography.displaySmall, color = Color(0xFF9B7CFF))
+                Text("Code Lua. Ý tưởng của bạn.", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Tạo script hoàn chỉnh, giải thích từng dòng, tìm lỗi và chuyển ý tưởng Roblox thành Luau.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color(0xFFB5BAD0)
+                )
+                Spacer(Modifier.height(18.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    QuickPrompt("Tạo script") { draft = "Viết script Lua hoàn chỉnh cho: " }
+                    QuickPrompt("Sửa lỗi") { draft = "Tìm lỗi và sửa đoạn Lua này, giải thích nguyên nhân:\n" }
+                    QuickPrompt("Giải thích") { draft = "Giải thích chi tiết đoạn Lua sau:\n" }
+                }
+            }
         } else {
             LazyColumn(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -258,25 +302,30 @@ private fun ChatPage(
             }
         }
         if (busy) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                 Spacer(Modifier.width(10.dp))
-                Text("OmniAI đang trả lời…")
+                Text("Đang viết và rà soát mã Lua…", color = Color(0xFFC9BEFF))
             }
+        } else if (generationJob?.status == "done") {
+            Text(
+                "✓ Script đã hoàn thành",
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp),
+                color = Color(0xFF8EE6C2),
+                style = MaterialTheme.typography.labelMedium
+            )
         }
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)
+                .background(Color(0xE6101528), RoundedCornerShape(26.dp))
+                .padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = Alignment.Bottom
         ) {
-            IconButton(onClick = onImport) { Icon(Icons.Default.AttachFile, contentDescription = "Đính kèm tệp") }
+            IconButton(onClick = onImport) { Icon(Icons.Default.AttachFile, contentDescription = "Đính kèm mã nguồn") }
             IconButton(onClick = onVoiceInput) { Icon(Icons.Default.Mic, contentDescription = "Nhập bằng giọng nói") }
-            IconButton(onClick = { webSearchEnabled = !webSearchEnabled }) {
-                Icon(
-                    Icons.Default.Language,
-                    contentDescription = "Tìm kiếm web",
-                    tint = if (webSearchEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
             BasicTextField(
                 value = draft,
                 onValueChange = { draft = it },
@@ -292,11 +341,11 @@ private fun ChatPage(
                 keyboardActions = KeyboardActions(onSend = {
                     val content = draft
                     draft = ""
-                    vm.send(content, webSearchEnabled)
+                    vm.send(content)
                 }),
                 decorationBox = { inner ->
                     Box {
-                        if (draft.isEmpty()) Text("Nhập tin nhắn…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (draft.isEmpty()) Text("Mô tả script Lua bạn cần…", color = MaterialTheme.colorScheme.onSurfaceVariant)
                         inner()
                     }
                 }
@@ -306,12 +355,19 @@ private fun ChatPage(
                 onClick = {
                     val content = draft
                     draft = ""
-                    vm.send(content, webSearchEnabled)
+                    vm.send(content)
                 }
             ) {
                 Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Gửi")
             }
         }
+    }
+}
+
+@Composable
+private fun QuickPrompt(label: String, onClick: () -> Unit) {
+    OutlinedButton(onClick = onClick, shape = RoundedCornerShape(18.dp)) {
+        Text(label, color = Color(0xFFD8CCFF))
     }
 }
 
@@ -325,14 +381,13 @@ private fun MessageBubble(message: ChatMessage, onSpeak: (String) -> Unit) {
         Card(
             modifier = Modifier.fillMaxWidth(if (isUser) 0.88f else 0.97f),
             colors = CardDefaults.cardColors(
-                containerColor = if (isUser) MaterialTheme.colorScheme.primaryContainer
-                else MaterialTheme.colorScheme.surfaceVariant
+                containerColor = if (isUser) Color(0xFF302A52) else Color(0xE6101528)
             )
         ) {
             Column(Modifier.padding(12.dp)) {
                 if (!isUser) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("OmniAI", fontWeight = FontWeight.SemiBold)
+                        Text("LuaForge", fontWeight = FontWeight.SemiBold, color = Color(0xFFC9BEFF))
                         Spacer(Modifier.weight(1f))
                         IconButton(onClick = { onSpeak(message.content) }, modifier = Modifier.size(32.dp)) {
                             Icon(Icons.Default.VolumeUp, contentDescription = "Đọc câu trả lời", modifier = Modifier.size(18.dp))
@@ -545,8 +600,6 @@ private fun ProjectDialog(onDismiss: () -> Unit, onCreate: (String) -> Unit) {
 @Composable
 private fun ConnectionDialog(
     vm: ChatViewModel,
-    darkTheme: Boolean,
-    onDarkThemeChange: (Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
     val settings = remember { vm.connectionSettings() }
@@ -577,12 +630,7 @@ private fun ConnectionDialog(
                     singleLine = true
                 )
                 OutlinedTextField(value = model, onValueChange = { model = it }, label = { Text("Tên model") }, singleLine = true)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Giao diện tối")
-                    Spacer(Modifier.weight(1f))
-                    Switch(checked = darkTheme, onCheckedChange = onDarkThemeChange)
-                }
-                Text("Offline GGUF: chưa khả dụng trong bản này.", color = MaterialTheme.colorScheme.error)
+                Text("LuaForge sử dụng giao diện tối aura.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (problem != null) Text(problem.orEmpty(), color = MaterialTheme.colorScheme.error)
             }
         },
