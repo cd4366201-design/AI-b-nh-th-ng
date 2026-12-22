@@ -7,7 +7,7 @@ plugins {
 
 android {
     namespace = "com.omniai.app"
-    compileSdk = 34
+    compileSdk = 35
 
     defaultConfig {
         applicationId = "com.omniai.app"
