@@ -360,6 +360,7 @@ fun VideoStudioPage(modifier: Modifier) {
     var videoEndpoint by remember { mutableStateOf("") }
     var videoModel by remember { mutableStateOf("") }
     val cancelled = remember { AtomicBoolean(false) }
+    val estimate = if (modeOnline) "${(duration.toInt() * 0.05).format(2)} USD (ước tính)" else "Miễn phí, xử lý trên thiết bị"
 
     val pickImages = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         images = uris
@@ -415,7 +416,6 @@ fun VideoStudioPage(modifier: Modifier) {
             OutlinedTextField(videoEndpoint, { videoEndpoint = it }, label = { Text("HTTPS video endpoint") }, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(videoModel, { videoModel = it }, label = { Text("Model") }, modifier = Modifier.fillMaxWidth())
         }
-        val estimate = if (modeOnline) "${(duration.toInt() * 0.05).format(2)} USD (ước tính)" else "Miễn phí, xử lý trên thiết bị"
         Text("Chi phí: $estimate")
         if (busy) {
             LinearProgressIndicator(progress = progress, modifier = Modifier.fillMaxWidth())
